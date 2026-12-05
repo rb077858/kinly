@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <meta name="theme-color" content="#4f46e5">
+  <title>Kinly · Family device setup</title>
+  <meta name="description" content="Set up your children's Android phones and tablets with Kinly: USB from this computer or a QR code at setup.">
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap">
+  <link rel="stylesheet" href="css/kinly.css?v=3">
+</head>
+<body>
+  <header class="top noprint">
+    <div class="wrap">
+      <a class="brand" href="#/">
+        <span class="brand-mark"><svg viewBox="0 0 108 108" aria-hidden="true"><path fill="#fff" d="M54 29 75 36.5v16C75 66 66 75.5 54 80 42 75.5 33 66 33 52.5v-16Z"/><path fill="#4f46e5" d="M54 65s-10.5-6.7-10.5-13.2c0-3.6 2.8-6.3 6.1-6.3 1.9 0 3.5.9 4.4 2.4.9-1.5 2.5-2.4 4.4-2.4 3.3 0 6.1 2.7 6.1 6.3C64.5 58.3 54 65 54 65Z"/></svg></span>
+        Kinly
+      </a>
+      <nav class="nav hidden" id="nav">
+        <a href="#/" data-r="home">Family</a>
+        <a href="#/enroll" data-r="enroll">Add device</a>
+        <a href="#/history" data-r="history">Enrollment history</a>
+      </nav>
+      <div class="spacer"></div>
+      <div class="me hidden" id="me">
+        <img id="meImg" alt="" referrerpolicy="no-referrer">
+        <span id="meName"></span>
+        <button class="btn ghost" id="signOut">Sign out</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="wrap" id="view">
+    <div class="boot"><div class="spin"></div></div>
+  </main>
+
+  <footer class="wrap noprint">
+    Kinly manages devices with Android's official Device Owner features. It never reads messages, passwords or personal content.
+    · <a href="#/help">How it works &amp; limitations</a>
+  </footer>
+
+  <script type="module" src="js/app.js?v=4"></script>
+</body>
+</html>
