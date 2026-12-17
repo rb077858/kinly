@@ -155,7 +155,7 @@ function renderLanding() {
   </section>
   <section class="card pad mt2">
     <h3>Private by design</h3>
-    <p class="muted">Kinly uses Android's official Device Owner management. It reports the device model, Android version, battery and the names of home-screen apps. It never reads messages, chats, photos, passwords, browsing or location.</p>
+    <p class="muted">Kinly uses Android's official Device Owner management. It reports the device model, Android version, battery and the names of home-screen apps. Location is shared only if you turn it on for a device in the Kinly Parent app. It never reads messages, chats, photos, passwords or browsing.</p>
   </section>`;
   $("#signin").onclick = signIn;
 }
@@ -858,7 +858,7 @@ function renderHelp() {
       <li>Only works with Kinly as Device Owner. Apps a parent adds can still open their own links or settings pages inside themselves.</li>
     </ul>
     <h3 class="mt2">What Kinly can't do</h3>
-    <ul><li>Read messages, chats, calls, photos or browsing history, track location, or show the screen remotely. Block individual websites (use the family DNS filter) or set per-app time limits.</li></ul>
+    <ul><li>Read messages, chats, calls, photos or browsing history, or show the screen remotely. (Location is only shared when a parent turns it on for that device.) Block individual websites (use the family DNS filter) or set per-app time limits.</li></ul>
     <p class="mt2"><a class="btn" href="#/">Back</a></p>
   </article>`;
 }
