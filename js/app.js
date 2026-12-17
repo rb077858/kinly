@@ -1,7 +1,7 @@
 // Kinly enrollment portal: Google sign-in, family overview, device enrollment (USB / QR / helper), history.
 import { app, db, SDK } from "./firebase-config.js";
-import { qrPayload, newCode, pretty, APK_URL } from "./provisioning.js";
-import { usbSupport } from "./usb.js";
+import { qrPayload, newCode, pretty } from "./provisioning.js?v=5";
+import { usbSupport, isDisconnect } from "./usb.js?v=5";
 
 const A = await import(`${SDK}/firebase-auth.js`);
 const F = await import(`${SDK}/firebase-firestore.js`);
@@ -261,29 +261,42 @@ function renderHome() {
 }
 
 // ------------------------------------------------------------------ enrollment wizard
+// Three steps: choose (who uses it + new or in use) → set up (USB, QR or helper script) → done.
 
 let wiz = null;
+const WAIT_HELP_MS = 3 * 60e3;
+const CHILD_PKG = "com.reembir.kinly.child";
 
 function wizardCleanup() {
   if (!wiz) return;
   wiz.unsubCode?.();
+  clearTimeout(wiz.waitTimer);
   wiz.usb?.close();
   wiz = null;
 }
 
+/** Turns Firebase and network errors into something a parent can act on. */
+function friendly(e) {
+  const code = e?.code || "";
+  if (code === "permission-denied" || code === "unauthenticated") return "Your sign-in has expired. Sign out, sign in again, then try again.";
+  if (code === "unavailable" || !navigator.onLine) return "This computer seems to be offline. Check the internet connection and try again.";
+  return e?.message || String(e);
+}
+
 function renderEnroll() {
   if (!wiz) wiz = { step: 1, childIds: new Set(), shared: children.size === 0, name: "", method: usbSupport().ok ? "usb" : "qr", wifi: {} };
-  const labels = ["Who uses it", "How to set up", "Set up", "Done"];
+  const labels = ["Choose", "Set up", "Done"];
   const stepsHtml = `<div class="steps">${labels.map((l, i) => `<span class="${i + 1 === wiz.step ? "on" : i + 1 < wiz.step ? "done" : ""}"><i>${i + 1 < wiz.step ? "✓" : i + 1}</i>${l}</span>`).join("")}</div>`;
   view.innerHTML = `<div class="mt2"><div class="eyebrow">Add a device</div></div>${stepsHtml}<div id="wizBody"></div>`;
   const body = $("#wizBody");
-  if (wiz.step === 1) return stepWho(body);
-  if (wiz.step === 2) return stepMethod(body);
-  if (wiz.step === 3) return wiz.method === "usb" ? stepUsb(body) : wiz.method === "qr" ? stepQr(body) : stepScript(body);
+  if (wiz.step === 1) return stepChoose(body);
+  if (wiz.step === 2) return wiz.method === "usb" ? stepUsb(body) : wiz.method === "qr" ? stepQr(body) : stepScript(body);
   return stepDone(body);
 }
 
-function stepWho(body) {
+function stepChoose(body) {
+  const usb = usbSupport();
+  if (!usb.ok && wiz.method === "usb") wiz.method = "qr";
   body.innerHTML = `
   <div class="card pad">
     <h2>Who will use this device?</h2>
@@ -293,10 +306,25 @@ function stepWho(body) {
       <span class="chip ${wiz.shared ? "on" : ""}" data-id="__shared">👨‍👩‍👧 Shared family device</span>
     </div>
     ${children.size ? "" : `<p class="small muted mt">No children yet. <a href="#/">Add them on the family page</a>, or continue with a shared device.</p>`}
-    <div class="mt2" style="max-width:420px">
+    <div class="mt" style="max-width:420px">
       <label class="field" for="devName">Device name (optional)</label>
       <input type="text" id="devName" maxlength="60" placeholder="e.g. Noa's tablet" value="${esc(wiz.name)}">
     </div>
+
+    <h2 class="mt3">Is the device new, or already in use?</h2>
+    <div class="grid g2 mt" id="methods">
+      <button class="method ${wiz.method === "usb" ? "on" : ""}" data-m="usb" ${usb.ok ? "" : "disabled"}>
+        ${usb.ok ? `<span class="tag ok badge">Nothing is erased</span>` : ""}
+        <div class="emoji">🔌</div><h3 class="mt">Already in use</h3>
+        <p class="muted small">Connect it to this computer with a USB cable. Its apps, photos and files stay.</p>
+        ${usb.ok ? "" : `<p class="small" style="color:var(--err)">${esc(usb.why)}</p>`}
+      </button>
+      <button class="method ${wiz.method === "qr" ? "on" : ""}" data-m="qr">
+        <div class="emoji">📷</div><h3 class="mt">New or factory-reset</h3>
+        <p class="muted small">Scan a QR code on its first welcome screen. No cable needed.</p>
+      </button>
+    </div>
+    <p class="small muted mt">USB doesn't work on your computer? <a href="#" id="useScript">Use the helper script instead</a>.</p>
     <div class="row mt2"><button class="btn big" id="next">Continue</button></div>
   </div>`;
   $("#who").onclick = (e) => {
@@ -307,44 +335,43 @@ function stepWho(body) {
     else wiz.childIds.has(id) ? wiz.childIds.delete(id) : wiz.childIds.add(id);
     chip.classList.toggle("on");
   };
-  $("#next").onclick = () => {
-    if (!wiz.shared && !wiz.childIds.size) return toast("Choose a child, or mark it as a shared family device.");
-    wiz.name = $("#devName").value.trim();
-    wiz.step = 2;
-    renderEnroll();
-  };
-}
-
-function stepMethod(body) {
-  const usb = usbSupport();
-  body.innerHTML = `
-  <div class="card pad">
-    <h2>How do you want to set it up?</h2>
-    <div class="grid g3 mt">
-      <button class="method ${wiz.method === "usb" ? "on" : ""}" data-m="usb" ${usb.ok ? "" : "disabled"}>
-        <span class="tag ${usb.ok ? "ok" : "err"} badge">${usb.ok ? "Recommended" : "Not available here"}</span>
-        <div class="emoji">🔌</div><h3 class="mt">USB from this computer</h3>
-        <p class="muted small">Keeps the device as it is. You'll remove its accounts, turn on USB debugging and plug it in.</p>
-        ${usb.ok ? "" : `<p class="small" style="color:var(--err)">${esc(usb.why)}</p>`}
-      </button>
-      <button class="method ${wiz.method === "qr" ? "on" : ""}" data-m="qr">
-        <div class="emoji">📷</div><h3 class="mt">QR code at setup</h3>
-        <p class="muted small">For a new or factory-reset device (Android 7+). Nothing to install. Everything on the device is erased by the reset.</p>
-      </button>
-      <button class="method ${wiz.method === "script" ? "on" : ""}" data-m="script">
-        <div class="emoji">🧰</div><h3 class="mt">Helper script (fallback)</h3>
-        <p class="muted small">If the browser can't reach the device (drivers, other browsers): run a small script with Google's official adb tool.</p>
-      </button>
-    </div>
-    <div class="row mt2"><button class="btn line" id="back">Back</button><button class="btn big" id="next">Continue</button></div>
-  </div>`;
   body.querySelectorAll(".method").forEach((b) => (b.onclick = () => {
     wiz.method = b.dataset.m;
     body.querySelectorAll(".method").forEach((x) => x.classList.toggle("on", x === b));
   }));
-  $("#back").onclick = () => { wiz.step = 1; renderEnroll(); };
-  $("#next").onclick = () => { wiz.step = 3; renderEnroll(); };
+  const go = (method) => {
+    if (!wiz.shared && !wiz.childIds.size) return toast("Choose a child, or mark it as a shared family device.");
+    if (method) wiz.method = method;
+    wiz.name = $("#devName").value.trim();
+    dropStaleCode();
+    wiz.step = 2;
+    renderEnroll();
+  };
+  $("#next").onclick = () => go();
+  $("#useScript").onclick = (e) => { e.preventDefault(); go("script"); };
 }
+
+/** A code already made for different choices (child, name, method) is cancelled so the device lands in the right place. */
+function dropStaleCode() {
+  const key = JSON.stringify([[...wiz.childIds].sort(), wiz.shared, wiz.name, wiz.method]);
+  if (wiz.code && wiz.codeKey !== key) {
+    F.updateDoc(F.doc(db, "kn_enroll", wiz.code), { revoked: true }).catch(() => {});
+    wiz.unsubCode?.();
+    wiz.code = null;
+    wiz.unsubCode = null;
+  }
+  wiz.codeKey = key;
+}
+
+const backToChoose = () => {
+  wiz.usbState = null;
+  wiz.usb?.close();
+  wiz.usb = null;
+  clearTimeout(wiz.waitTimer);
+  wiz.waitHelp = false;
+  wiz.step = 1;
+  renderEnroll();
+};
 
 /** Creates the single-use enrollment code once per wizard and watches for the device to claim it. */
 async function ensureCode() {
@@ -358,161 +385,267 @@ async function ensureCode() {
   wiz.code = code;
   wiz.unsubCode = F.onSnapshot(F.doc(db, "kn_enroll", code), (s) => {
     const d = s.data();
-    if (d?.used && wiz && wiz.code === code && wiz.step === 3) {
+    if (d?.used && wiz && wiz.code === code && wiz.step === 2) {
       wiz.enrolledDid = d.usedBy;
       wiz.enrolledModel = d.deviceModel;
-      wiz.step = 4;
+      wiz.step = 3;
+      clearTimeout(wiz.waitTimer);
       wiz.usb?.close();
       renderEnroll();
     }
-  });
+  }, () => { /* a listener error only means we stop noticing; the device still joins */ });
   return code;
+}
+
+/** After a few minutes of waiting, shows what usually helps (and optionally a button to resend the code). */
+function armWaitHelp(resend) {
+  clearTimeout(wiz.waitTimer);
+  const my = wiz;
+  wiz.waitTimer = setTimeout(() => {
+    if (wiz !== my || wiz.step !== 2) return;
+    wiz.waitHelp = true;
+    showWaitHelp(resend);
+  }, WAIT_HELP_MS);
+}
+
+function showWaitHelp(resend) {
+  const el = $("#waitHelp");
+  if (!el || !wiz?.waitHelp) return;
+  el.innerHTML = `<div class="note warn mt"><b>Still waiting for the device.</b>
+    <ul style="margin:8px 0 0 18px;padding:0">
+      <li>Make sure the device is connected to Wi-Fi and has internet.</li>
+      <li>Unlock it and open the <b>Kinly</b> app once.</li>
+      <li>Check that the device's date and time are correct.</li>
+    </ul>
+    ${resend ? `<div class="row mt"><button class="btn soft small" id="resend">Send the code again</button></div>` : ""}</div>`;
+  if (resend) $("#resend").onclick = async () => {
+    $("#resend").disabled = true;
+    try { await resend(); toast("Code sent again."); } catch (e) { toast(friendly(e), 8000); }
+    if ($("#resend")) $("#resend").disabled = false;
+  };
 }
 
 // ---------- USB ----------
 
+const USB_ROWS = [
+  ["check", "Check the device"],
+  ["install", "Install Kinly"],
+  ["owner", "Let Kinly manage the device"],
+  ["code", "Connect to your family"],
+];
+
 function stepUsb(body) {
-  const u = (wiz.usbState ||= { stage: "prepare", log: [] });
-  const log = (line) => {
+  const u = (wiz.usbState ||= { stage: "prepare", log: [], rows: {} });
+  u.addLog ||= (line) => {
     u.log.push(line);
     const el = $("#log");
     if (el) { el.textContent = u.log.join("\n"); el.scrollTop = el.scrollHeight; }
   };
-  const back = `<button class="btn line" id="back">Back</button>`;
-
-  if (u.stage === "prepare") {
-    body.innerHTML = `
-    <div class="card pad">
-      <h2>Prepare the device</h2>
-      <p class="muted">Android only lets an app become the device owner on a device with no accounts and a single user. This is Android's rule, not Kinly's.</p>
-      <div class="mt">
-        <div class="check"><span class="n">1</span><div><b>Remove every account from the device.</b><br><span class="muted">Settings › Passwords &amp; accounts (or Accounts) › remove Google, Samsung, Xiaomi and any other accounts. Photos, contacts and app data synced to an account stay in the cloud and come back when you add the account again after setup. Kinly will never remove accounts for you.</span></div></div>
-        <div class="check"><span class="n">2</span><div><b>Turn on Developer options.</b><br><span class="muted">Settings › About phone › tap <i>Build number</i> 7 times (on Xiaomi: <i>MIUI/HyperOS version</i>).</span></div></div>
-        <div class="check"><span class="n">3</span><div><b>Turn on USB debugging.</b><br><span class="muted">Settings › System › Developer options › USB debugging. Xiaomi/Redmi/POCO also need <i>Install via USB</i> and <i>USB debugging (Security settings)</i>.</span></div></div>
-        <div class="check"><span class="n">4</span><div><b>Plug the device into this computer</b> with a data USB cable. Close Android Studio or any adb window first.</div></div>
-      </div>
-      <label class="tick mt"><input type="checkbox" id="ack"> I removed all accounts from the device and understand that Kinly will become its device manager.</label>
-      <div class="row mt2">${back}<button class="btn big" id="connect" disabled>Connect device</button></div>
-      <p class="small muted mt">The browser will ask which USB device to use, then the device will ask <i>"Allow USB debugging?"</i>: tick <i>Always allow</i> and tap <i>Allow</i>.</p>
-    </div>`;
-    $("#ack").onchange = (e) => ($("#connect").disabled = !e.target.checked);
-    $("#back").onclick = () => { wiz.step = 2; renderEnroll(); };
-    $("#connect").onclick = async () => {
-      const { UsbEnroller } = await import("./usb.js");
-      wiz.usb ||= new UsbEnroller(log);
-      $("#connect").disabled = true;
-      $("#connect").textContent = "Waiting for the device…";
-      try {
-        u.info = await wiz.usb.connect(() => toast("Look at the device: tap “Allow” on the USB debugging prompt.", 8000));
-        u.stage = "check";
-        renderEnroll();
-      } catch (e) {
-        $("#connect").disabled = false;
-        $("#connect").textContent = "Connect device";
-        if (!e.cancelled) toast(e.message, 9000);
-      }
-    };
-    return;
-  }
+  if (u.stage === "prepare") return usbPrepare(body, u);
 
   const info = u.info || {};
-  const devbox = `<div class="devbox"><div class="ic">📱</div><div><h3>${esc(info.manufacturer)} ${esc(info.model)}</h3>
-    <div class="muted small">Android ${esc(info.release)} (API ${esc(info.sdk)}) · serial ${esc(info.serial || "")}</div></div>
-    <div class="spacer"></div><span class="tag ok">Connected</span></div>`;
-
-  if (u.stage === "check") {
-    body.innerHTML = `<div class="card pad"><h2>Checking the device</h2><div class="mt">${devbox}</div><div id="checks" class="mt"><div class="spin"></div></div>
-      <details class="mt"><summary class="muted small">Technical details</summary><pre class="log" id="log"></pre></details></div>`;
-    $("#log").textContent = u.log.join("\n");
-    runChecks(body, u, devbox);
-    return;
-  }
-
-  if (u.stage === "enroll") {
-    body.innerHTML = `<div class="card pad"><h2>Setting up Kinly</h2><div class="mt">${devbox}</div>
-      <div class="mt" id="prog">
-        <div class="check" id="c-install"><span class="n">1</span><div><b>Install the Kinly app</b><div class="muted small" id="t-install">Waiting</div></div></div>
-        <div class="check" id="c-owner"><span class="n">2</span><div><b>Make Kinly the device owner</b><div class="muted small" id="t-owner">Waiting</div></div></div>
-        <div class="check" id="c-code"><span class="n">3</span><div><b>Connect it to ${esc(family?.name || "your family")}</b><div class="muted small" id="t-code">Waiting</div></div></div>
-      </div>
-      <div id="enrollErr"></div>
-      <details class="mt"><summary class="muted small">Technical details</summary><pre class="log" id="log"></pre></details></div>`;
-    $("#log").textContent = u.log.join("\n");
-    runEnroll(u);
-  }
+  body.innerHTML = `<div class="card pad">
+    <h2>Setting up Kinly</h2>
+    <div class="devbox mt"><div class="ic">📱</div><div><h3>${esc(info.manufacturer)} ${esc(info.model)}</h3>
+      <div class="muted small">Android ${esc(info.release)}</div></div>
+      <div class="spacer"></div><span class="tag ok">Connected</span></div>
+    <p class="muted small mt">Keep the cable plugged in and the device unlocked until this finishes.</p>
+    <div class="mt">${USB_ROWS.map(([id, title], i) => {
+      const r = u.rows[id] || { cls: "", text: "Waiting" };
+      const n = r.cls === "ok" ? "✓" : r.cls === "bad" ? "!" : i + 1;
+      return `<div class="check ${r.cls}" id="c-${id}"><span class="n">${n}</span><div><b>${esc(title)}</b><div class="muted small" id="t-${id}">${esc(r.text)}</div></div></div>`;
+    }).join("")}</div>
+    <div id="usbMsg"></div>
+    <div id="waitHelp"></div>
+    <details class="mt"><summary class="muted small">Technical details</summary><pre class="log" id="log"></pre></details>
+  </div>`;
+  $("#log").textContent = u.log.join("\n");
+  if (u.msg) showUsbMsg(u, u.msg);
+  showWaitHelp(u.resend);
+  if (!u.running && !u.msg && !u.waiting) runUsb(u);
 }
 
-async function runChecks(body, u, devbox) {
-  const box = $("#checks");
-  let c;
-  try {
-    c = await wiz.usb.checks();
-  } catch (e) {
-    box.innerHTML = `<div class="note err">Lost the connection to the device: ${esc(e.message)}</div><div class="row mt"><button class="btn" id="retry">Reconnect</button></div>`;
-    $("#retry").onclick = () => { u.stage = "prepare"; renderEnroll(); };
-    return;
-  }
-  const items = [];
-  const ok = (title, text) => items.push({ cls: "ok", title, text });
-  const bad = (title, text) => items.push({ cls: "bad", title, text });
-  const sdk = u.info.sdk;
-  sdk >= 24 ? ok("Android version", `Android ${u.info.release} is supported.`) : bad("Android version", "Kinly needs Android 7.0 or newer.");
-  if (c.owner === "com.reembir.kinly.child") ok("Device owner", "Kinly is already the device owner. It only needs to be connected to your family.");
-  else if (c.owner) bad("Device owner", `Another management app (${c.owner}) already manages this device. Remove it with that app or a factory reset.`);
-  else ok("Device owner", "No other management app.");
-  if (c.owner !== "com.reembir.kinly.child") {
-    c.accounts === 0 ? ok("Accounts", "No accounts on the device.")
-      : bad("Accounts", `The device still has ${c.accounts} account(s)${c.accountTypes.length ? ` (${c.accountTypes.map(esc).join(", ")})` : ""}. Remove them in Settings › Accounts, then tap “Check again”.`);
-    c.users <= 1 ? ok("Users", "One user.")
-      : bad("Users", `The device has ${c.users} users or profiles (guest, second space, work profile, dual apps). Remove the extra ones.`);
-  }
-  const blocked = items.some((i) => i.cls === "bad");
-  box.innerHTML = items.map((i) => `<div class="check ${i.cls}"><span class="n">${i.cls === "ok" ? "✓" : "!"}</span><div><b>${esc(i.title)}</b><div class="muted small">${i.text}</div></div></div>`).join("") + `
-    ${blocked ? `<div class="note warn mt">Fix the items above on the device. Nothing has been changed yet.</div>`
-    : `<div class="note mt"><b>Ready.</b> Kinly will be installed and made this device's manager (Android Device Owner). It can then only be removed with “Release device” in the Kinly Parent app or a factory reset.</div>`}
-    <div class="row mt2"><button class="btn line" id="again">Check again</button>${blocked ? "" : `<button class="btn big" id="go">Install and set up Kinly</button>`}</div>`;
-  $("#again").onclick = () => renderEnroll();
-  if (!blocked) $("#go").onclick = () => { u.stage = "enroll"; u.alreadyOwner = c.owner === "com.reembir.kinly.child"; renderEnroll(); };
-}
-
-async function runEnroll(u) {
-  const mark = (id, cls, text) => {
-    $(`#c-${id}`).className = `check ${cls}`;
-    $(`#c-${id} .n`).textContent = cls === "ok" ? "✓" : cls === "bad" ? "!" : $(`#c-${id} .n`).textContent;
-    $(`#t-${id}`).textContent = text;
-  };
-  const fail = (id, msg) => {
-    mark(id, "bad", "Failed");
-    $("#enrollErr").innerHTML = `<div class="note err mt">${esc(msg)}</div><div class="row mt"><button class="btn line" id="again">Back to checks</button></div>`;
-    $("#again").onclick = () => { u.stage = "check"; renderEnroll(); };
-  };
-  try {
-    if (u.alreadyOwner) {
-      mark("install", "ok", "Already installed");
-    } else {
-      mark("install", "run", "Downloading…");
-      await wiz.usb.install(new URL("downloads/kinly-child.apk", location.href).href,
-        (p) => $("#t-install") && ($("#t-install").textContent = `Copying to the device… ${Math.round(p * 100)}%`));
-      mark("install", "ok", "Installed");
+function usbPrepare(body, u) {
+  body.innerHTML = `
+  <div class="card pad">
+    <h2>Get the device ready</h2>
+    <p class="muted">Four quick things on the device. Android requires them before an app can manage a device.</p>
+    <div class="mt">
+      <div class="check"><span class="n">1</span><div><b>Remove all accounts</b><br><span class="muted small">Settings › Accounts (or Passwords &amp; accounts) › remove Google, Samsung and any others. Nothing is lost: it all comes back when you sign in again afterwards.</span></div></div>
+      <div class="check"><span class="n">2</span><div><b>Turn on Developer options</b><br><span class="muted small">Settings › About phone › tap <b>Build number</b> 7 times. On Xiaomi tap <b>MIUI / HyperOS version</b>.</span></div></div>
+      <div class="check"><span class="n">3</span><div><b>Turn on USB debugging</b><br><span class="muted small">Settings › System › Developer options › <b>USB debugging</b>. Xiaomi, Redmi and POCO also need <b>Install via USB</b>.</span></div></div>
+      <div class="check"><span class="n">4</span><div><b>Plug it into this computer</b><br><span class="muted small">Use a data cable (not charge-only) and unlock the device. Close Android Studio if it's open.</span></div></div>
+    </div>
+    <label class="tick mt"><input type="checkbox" id="ack" ${u.acked ? "checked" : ""}> The accounts are removed, and I understand Kinly will manage this device until I release it from the Kinly Parent app.</label>
+    <div class="row mt2"><button class="btn line" id="back">Back</button><button class="btn big" id="connect" ${u.acked ? "" : "disabled"}>Connect device</button></div>
+    <div id="connErr"></div>
+    <p class="small muted mt">Next, the browser asks which device to use, and the device asks <b>“Allow USB debugging?”</b>: tick <b>Always allow</b> and tap <b>Allow</b>.
+      Device not in the list? Switch the USB mode to <b>File transfer</b> on the device, or <a href="#" id="toScript">use the helper script</a>.</p>
+  </div>`;
+  $("#ack").onchange = (e) => { u.acked = e.target.checked; $("#connect").disabled = !u.acked; };
+  $("#back").onclick = backToChoose;
+  $("#toScript").onclick = (e) => { e.preventDefault(); wiz.method = "script"; dropStaleCode(); wiz.usbState = null; renderEnroll(); };
+  $("#connect").onclick = async () => {
+    const btn = $("#connect");
+    btn.disabled = true;
+    btn.textContent = "Connecting…";
+    $("#connErr").innerHTML = "";
+    try {
+      const { UsbEnroller } = await import("./usb.js?v=5");
+      wiz.usb ||= new UsbEnroller((l) => u.addLog(l));
+      u.info = await wiz.usb.connect(() => {
+        btn.textContent = "Tap “Allow” on the device…";
+      });
+      u.stage = "work";
+      u.rows = {};
+      u.msg = null;
+      renderEnroll();
+    } catch (e) {
+      if (!$("#connect")) return;
+      btn.disabled = false;
+      btn.textContent = "Connect device";
+      if (!e.cancelled) $("#connErr").innerHTML = `<div class="note err mt">${esc(e.message)}</div>`;
     }
-  } catch (e) { return fail("install", e.message); }
+  };
+}
 
-  if (u.alreadyOwner) {
-    mark("owner", "ok", "Already device owner");
-  } else {
-    mark("owner", "run", "Asking Android…");
-    let r;
-    try { r = await wiz.usb.setDeviceOwner(); } catch (e) { return fail("owner", e.message); }
-    if (!r.ok) return fail("owner", r.message);
-    mark("owner", "ok", r.message);
+function setRow(u, id, cls, text) {
+  u.rows[id] = { cls, text };
+  const row = $(`#c-${id}`);
+  if (!row) return;
+  row.className = `check ${cls}`;
+  const i = USB_ROWS.findIndex((r) => r[0] === id);
+  row.querySelector(".n").textContent = cls === "ok" ? "✓" : cls === "bad" ? "!" : i + 1;
+  $(`#t-${id}`).textContent = text;
+}
+
+/** Shows a message under the progress rows. msg = { cls, html, actions: [{ label, primary, run }] } */
+function showUsbMsg(u, msg) {
+  u.msg = msg;
+  const el = $("#usbMsg");
+  if (!el) return;
+  el.innerHTML = `<div class="note ${msg.cls || "err"} mt">${msg.html}</div>
+    <div class="row mt">${(msg.actions || []).map((a, i) => `<button class="btn ${a.primary ? "" : "line"}" data-a="${i}">${esc(a.label)}</button>`).join("")}</div>`;
+  el.querySelectorAll("button[data-a]").forEach((b) => (b.onclick = () => {
+    const a = msg.actions[Number(b.dataset.a)];
+    u.msg = null;
+    el.innerHTML = "";
+    a.run();
+  }));
+}
+
+const reconnect = (u) => () => {
+  wiz.usb?.close();
+  u.stage = "prepare";
+  u.rows = {};
+  u.msg = null;
+  u.waiting = false;
+  renderEnroll();
+};
+
+async function runUsb(u) {
+  const my = wiz;
+  const alive = () => wiz === my && wiz.step === 2 && wiz.usbState === u;
+  const retry = () => runUsb(u);
+  const useQr = { label: "Use a QR code instead", run: () => { wiz.method = "qr"; dropStaleCode(); wiz.usbState = null; wiz.usb?.close(); renderEnroll(); } };
+  const stop = (id, e, extra = []) => {
+    u.running = false;
+    if (!alive()) return;
+    setRow(u, id, "bad", "Didn't work");
+    if (isDisconnect(e)) {
+      return showUsbMsg(u, { html: "<b>The device disconnected.</b> Check the cable, unlock the device and connect again.", actions: [{ label: "Connect again", primary: true, run: reconnect(u) }] });
+    }
+    showUsbMsg(u, { html: esc(e.message || e), actions: [{ label: "Try again", primary: true, run: retry }, ...extra] });
+  };
+  u.running = true;
+  u.waiting = false;
+  USB_ROWS.forEach(([id]) => { if (u.rows[id]?.cls !== "ok") setRow(u, id, "", "Waiting"); });
+
+  // 1. Android's rules for a managed device. Read-only.
+  setRow(u, "check", "run", "Looking at the device…");
+  let c;
+  try { c = await wiz.usb.checks(); } catch (e) { return stop("check", e); }
+  if (!alive()) return;
+  const problems = [];
+  if (u.info.sdk && u.info.sdk < 24) problems.push(["Android is too old", "Kinly needs Android 7.0 or newer."]);
+  if (c.owner && c.owner !== CHILD_PKG) problems.push(["Another management app controls this device", `It is managed by ${esc(c.owner)}. Remove it with that app, or factory-reset the device and use a QR code.`]);
+  if (c.owner !== CHILD_PKG) {
+    if (c.accounts > 0) problems.push([`${c.accounts} account${c.accounts > 1 ? "s are" : " is"} still on the device`, `Open Settings › Accounts and remove ${c.accountTypes.length ? `these: ${c.accountTypes.map(accountName).map(esc).join(", ")}` : "every account"}. They come back when you sign in again afterwards.`]);
+    if (c.users > 1) problems.push(["The device has extra users", "Remove the guest user, Second space, work profile or Dual apps in Settings, so only one user is left."]);
   }
+  if (problems.length) {
+    u.running = false;
+    setRow(u, "check", "bad", "Needs a quick fix");
+    return showUsbMsg(u, {
+      cls: "warn",
+      html: `<b>Fix ${problems.length > 1 ? "these" : "this"} on the device, then tap “Check again”.</b> Nothing has been changed yet.
+        <ul style="margin:8px 0 0 18px;padding:0">${problems.map(([t, f]) => `<li><b>${t}.</b> ${f}</li>`).join("")}</ul>`,
+      actions: [{ label: "Check again", primary: true, run: retry }],
+    });
+  }
+  const already = c.owner === CHILD_PKG;
+  setRow(u, "check", "ok", already ? "Kinly already manages this device" : "Ready");
 
-  try {
-    mark("code", "run", "Creating a one-time code…");
-    const code = await ensureCode();
-    await wiz.usb.sendCode(code);
-    mark("code", "run", "Waiting for the device to sign in to your family… (it needs internet)");
-  } catch (e) { return fail("code", e.message); }
+  // 2. Install (or update) the Kinly app.
+  if (already) {
+    setRow(u, "install", "ok", "Already installed");
+  } else if (u.rows.install?.cls !== "ok") {
+    setRow(u, "install", "run", "Downloading…");
+    try {
+      const r = await wiz.usb.install(new URL("downloads/kinly-child.apk", location.href).href,
+        (p) => alive() && setRow(u, "install", "run", `Copying to the device… ${Math.round(p * 100)}%`));
+      setRow(u, "install", "ok", r.newer ? "A newer Kinly is already installed" : "Installed");
+    } catch (e) {
+      if (e.kind === "incompatible") {
+        u.running = false;
+        setRow(u, "install", "bad", "An old Kinly is in the way");
+        const removeOld = {
+          label: "Remove the old Kinly",
+          primary: true,
+          run: async () => {
+            setRow(u, "install", "run", "Removing the old Kinly…");
+            try { await wiz.usb.uninstallKinly(); } catch (er) { return stop("install", er); }
+            retry();
+          },
+        };
+        return showUsbMsg(u, { cls: "warn", html: `${esc(e.message)} Only the Kinly app is removed; nothing else on the device changes.`, actions: [removeOld] });
+      }
+      return stop("install", e);
+    }
+  }
+  if (!alive()) return;
+
+  // 3. Device owner.
+  if (already) {
+    setRow(u, "owner", "ok", "Already done");
+  } else if (u.rows.owner?.cls !== "ok") {
+    setRow(u, "owner", "run", "Asking Android…");
+    let r;
+    try { r = await wiz.usb.setDeviceOwner(); } catch (e) { return stop("owner", e); }
+    if (!r.ok) {
+      u.rows.install = null; // after fixing the device, a retry reinstalls cleanly
+      return stop("owner", new Error(r.message), [useQr]);
+    }
+    setRow(u, "owner", "ok", "Done");
+  }
+  if (!alive()) return;
+
+  // 4. Hand over the one-time code; the device signs in to the family by itself.
+  setRow(u, "code", "run", "Sending a one-time code…");
+  let code;
+  try { code = await ensureCode(); } catch (e) { return stop("code", new Error(friendly(e))); }
+  try { await wiz.usb.sendCode(code); } catch (e) { return stop("code", e); }
+  if (!alive()) return;
+  u.running = false;
+  u.waiting = true;
+  setRow(u, "code", "run", "Waiting for the device to connect to your family… (it needs Wi-Fi)");
+  u.resend = () => wiz.usb.sendCode(code);
+  armWaitHelp(u.resend);
+}
+
+function accountName(type) {
+  const known = { "com.google": "Google", "com.osp.app.signin": "Samsung", "com.xiaomi": "Xiaomi", "com.whatsapp": "WhatsApp", "com.microsoft.workaccount": "Microsoft", "com.huawei.hwid": "Huawei" };
+  return known[type] || type;
 }
 
 // ---------- QR ----------
@@ -524,7 +657,7 @@ async function loadQr() {
     const s = document.createElement("script");
     s.src = "vendor/qrcode.js";
     s.onload = res;
-    s.onerror = rej;
+    s.onerror = () => rej(new Error("Couldn't load the QR code maker. Check the internet connection and reload the page."));
     document.head.appendChild(s);
   });
   qrLib = window.qrcode;
@@ -535,7 +668,7 @@ function drawQr(canvas, text) {
   const qr = qrLib(0, "M");
   qr.addData(text, "Byte");
   qr.make();
-  const n = qr.getModuleCount(), scale = 8, margin = 2;
+  const n = qr.getModuleCount(), scale = 10, margin = 3;
   canvas.width = canvas.height = (n + margin * 2) * scale;
   const ctx = canvas.getContext("2d");
   ctx.fillStyle = "#fff";
@@ -552,32 +685,45 @@ async function stepQr(body) {
   try {
     [code] = await Promise.all([ensureCode(), loadQr()]);
   } catch (e) {
-    body.innerHTML = `<div class="card pad"><div class="note err">Couldn't create the enrollment code: ${esc(e.message)}</div></div>`;
+    body.innerHTML = `<div class="card pad"><div class="note err">${esc(friendly(e))}</div><div class="row mt"><button class="btn" id="retry">Try again</button><button class="btn line" id="back">Back</button></div></div>`;
+    $("#retry").onclick = () => renderEnroll();
+    $("#back").onclick = backToChoose;
     return;
   }
+  if (!wiz || wiz.step !== 2 || wiz.method !== "qr") return;
   body.innerHTML = `
   <div class="grid g2">
     <div class="card pad">
-      <h2>Scan this on the device</h2>
-      <div class="qrbox mt2"><canvas id="qr" aria-label="Android provisioning QR code"></canvas></div>
-      <p class="center muted small mt" style="text-align:center">One-time code <b class="code" style="font-size:18px">${pretty(code)}</b> · valid 24 hours</p>
-      <div class="note mt" id="wait"><span class="spin" style="width:16px;height:16px;display:inline-block;vertical-align:-3px;border-width:2px"></span>&nbsp; Waiting for the device to finish setup…</div>
-      <div class="row mt noprint"><button class="btn line" id="print">Print</button><button class="btn line" id="back">Back</button></div>
+      <h2>Scan this with the device</h2>
+      <div class="qrbox mt"><canvas id="qr" aria-label="Setup QR code"></canvas></div>
+      <p class="muted small mt" style="text-align:center">Works once · valid for 24 hours</p>
+      <div class="note mt" id="wait"><span class="spin" style="width:16px;height:16px;display:inline-block;vertical-align:-3px;border-width:2px"></span>&nbsp; This page moves on by itself when the device is ready.</div>
+      <div class="row mt noprint"><button class="btn line" id="back">Back</button><button class="btn line" id="print">Print</button></div>
     </div>
     <div class="card pad noprint">
       <h3>On the device</h3>
       <ol class="howto">
-        <li><b>Factory-reset</b> it (Settings › System › Reset options › Erase all data), or switch on a new one. <span class="muted">This erases everything on it.</span></li>
-        <li>On the very first <b>welcome screen</b>, tap the same empty spot <b>6 times</b>. A QR scanner opens.</li>
-        <li>Android 7 and 8 first connect to Wi-Fi and download a QR reader; Android 9 and later have one built in.</li>
-        <li><b>Scan the code.</b> Android downloads Kinly, checks its signature, and makes it the device manager.</li>
-        <li>Finish the setup. Skip adding a Google account until Kinly says it's connected (you can add one afterwards).</li>
+        <li>Switch it on. If it's not new, <b>factory-reset</b> it first (Settings › System › Reset options › Erase all data). <span class="muted">This erases everything on it.</span></li>
+        <li>On the first <b>welcome screen</b>, tap the same empty spot <b>6 times</b>. A camera opens.</li>
+        <li>Point it at the QR code on the left.</li>
+        <li>Connect to Wi-Fi if asked, then follow the screens. Android installs Kinly by itself.</li>
+        <li>Skip adding a Google account for now. You can add one when setup is done.</li>
       </ol>
-      <div class="note warn small">If 6 taps don't open a scanner, the manufacturer may have disabled it on this model, or the device isn't freshly reset. Use the USB method instead.</div>
-      <h3 class="mt2">Wi-Fi in the QR (optional)</h3>
-      <p class="muted small">Lets the device connect by itself during setup. The password is only placed in the picture; it's not stored.</p>
-      <div class="grid g2 mt"><div><label class="field">Wi-Fi name</label><input type="text" id="ssid" autocomplete="off" value="${esc(wiz.wifi.ssid || "")}"></div>
-      <div><label class="field">Password</label><input type="password" id="pass" autocomplete="off" value="${esc(wiz.wifi.password || "")}"></div></div>
+      <details class="mt">
+        <summary><b>Add Wi-Fi to the QR code</b> <span class="muted small">(optional)</span></summary>
+        <p class="muted small">The device then connects by itself during setup. The password is only put in the picture, never saved.</p>
+        <div class="grid g2 mt"><div><label class="field" for="ssid">Wi-Fi name</label><input type="text" id="ssid" autocomplete="off" value="${esc(wiz.wifi.ssid || "")}"></div>
+        <div><label class="field" for="pass">Password</label><input type="password" id="pass" autocomplete="off" value="${esc(wiz.wifi.password || "")}"></div></div>
+      </details>
+      <details class="mt">
+        <summary><b>Something went wrong?</b></summary>
+        <ul class="small" style="margin:8px 0 0 18px;padding:0">
+          <li><b>6 taps do nothing:</b> the device isn't on the very first screen, or its maker turned this off. Reset it again, or use USB instead.</li>
+          <li><b>It asks for the previous Google account:</b> that's Android's theft protection after a reset. Sign in with that account, or use the device's original owner.</li>
+          <li><b>“Can't set up device” or “App not allowed”:</b> some newer Android versions block this. Finish setup normally, then add the device with USB.</li>
+          <li><b>Download failed:</b> check the Wi-Fi, then scan again.</li>
+        </ul>
+      </details>
     </div>
   </div>`;
   const redraw = () => drawQr($("#qr"), qrPayload(code, wiz.wifi));
@@ -585,7 +731,7 @@ async function stepQr(body) {
   $("#ssid").oninput = (e) => { wiz.wifi.ssid = e.target.value.trim(); redraw(); };
   $("#pass").oninput = (e) => { wiz.wifi.password = e.target.value; redraw(); };
   $("#print").onclick = () => print();
-  $("#back").onclick = () => { wiz.step = 2; renderEnroll(); };
+  $("#back").onclick = backToChoose;
 }
 
 // ---------- helper script ----------
@@ -594,25 +740,30 @@ async function stepScript(body) {
   body.innerHTML = `<div class="card pad"><div class="spin"></div></div>`;
   let code;
   try { code = await ensureCode(); } catch (e) {
-    body.innerHTML = `<div class="card pad"><div class="note err">${esc(e.message)}</div></div>`;
+    body.innerHTML = `<div class="card pad"><div class="note err">${esc(friendly(e))}</div><div class="row mt"><button class="btn" id="retry">Try again</button><button class="btn line" id="back">Back</button></div></div>`;
+    $("#retry").onclick = () => renderEnroll();
+    $("#back").onclick = backToChoose;
     return;
   }
+  if (!wiz || wiz.step !== 2 || wiz.method !== "script") return;
   body.innerHTML = `
   <div class="card pad">
     <h2>Set up with the helper script</h2>
-    <p class="muted">Uses Google's official <b>adb</b> tool (Android SDK Platform-Tools). Do the same preparation as for USB: remove all accounts, turn on USB debugging, plug the device in.</p>
+    <p class="muted">For computers where the browser can't reach the device. Get the device ready the same way as for USB: remove all accounts, turn on USB debugging and plug it in.</p>
     <ol class="howto mt">
-      <li>Download <a href="https://developer.android.com/tools/releases/platform-tools" target="_blank" rel="noopener">Platform-Tools</a> and unzip it.</li>
-      <li>Download the helper: <a href="tools/kinly-provision.ps1" download>Windows (PowerShell)</a> · <a href="tools/kinly-provision.sh" download>Mac / Linux</a></li>
-      <li>Run it with your one-time code:</li>
+      <li>Download Google's <a href="https://developer.android.com/tools/releases/platform-tools" target="_blank" rel="noopener">Platform-Tools</a> and unzip it.</li>
+      <li>Download the helper into the same folder: <a href="tools/kinly-provision.ps1" download>Windows</a> · <a href="tools/kinly-provision.sh" download>Mac / Linux</a></li>
+      <li>Open a terminal in that folder and run:</li>
     </ol>
     <pre class="log">powershell -ExecutionPolicy Bypass -File kinly-provision.ps1 -Code ${code}</pre>
     <pre class="log mt">bash kinly-provision.sh ${code}</pre>
-    <p class="muted small mt">The script checks accounts and users, installs Kinly, makes it device owner and sends this code. It changes nothing if a check fails.</p>
-    <div class="note mt" id="wait">Waiting for the device… Code <b>${pretty(code)}</b> is valid 24 hours.</div>
+    <p class="muted small mt">The script checks the device first and changes nothing if something isn't ready.</p>
+    <div class="note mt" id="wait"><span class="spin" style="width:16px;height:16px;display:inline-block;vertical-align:-3px;border-width:2px"></span>&nbsp; Waiting for the device… The code <b>${pretty(code)}</b> works once, for 24 hours.</div>
+    <div id="waitHelp"></div>
     <div class="row mt"><button class="btn line" id="back">Back</button></div>
   </div>`;
-  $("#back").onclick = () => { wiz.step = 2; renderEnroll(); };
+  $("#back").onclick = backToChoose;
+  armWaitHelp(null);
 }
 
 // ---------- done ----------
@@ -628,7 +779,7 @@ function stepDone(body) {
       <b>Next steps</b>
       <ul style="margin:8px 0 0 18px;padding:0">
         <li>Open the <b>Kinly Parent</b> app to choose apps, restrictions and Kids Mode for this device.</li>
-        <li>${wiz.method === "qr" ? "You can now add a Google account on the device if the child needs one." : "Turn off USB debugging on the device (or turn on “Block developer options and USB debugging” in Kinly Parent). You can add accounts back now."}</li>
+        <li>${wiz.method === "qr" ? "You can now add a Google account on the device if your child needs one." : "Unplug the cable and turn off USB debugging on the device. You can sign in to your accounts again now."}</li>
       </ul>
     </div>
     <div class="row mt2" style="justify-content:center"><a class="btn" href="#/">Back to family</a><button class="btn line" id="another">Add another device</button></div>

@@ -170,3 +170,5 @@ kbd { font: 13px ui-monospace, monospace; background: var(--surface-2); border: 
   .top, .noprint, footer { display: none !important; }
   .qrbox canvas { width: 9cm; }
 }
+details > summary { cursor: pointer; padding: 4px 0; }
+.method:disabled { opacity: .6; cursor: not-allowed; }
