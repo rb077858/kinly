@@ -857,8 +857,13 @@ function renderHelp() {
       <li>Uses Android's Lock Task Mode (kiosk) and a locked home screen. Settings, the normal launcher, notifications and recent apps can't be opened while it's on. The power menu (emergency call) and lock screen keep working.</li>
       <li>Only works with Kinly as Device Owner. Apps a parent adds can still open their own links or settings pages inside themselves.</li>
     </ul>
+    <h3 class="mt2">Web filter</h3>
+    <ul>
+      <li>Blocks sites by category or by address in every app, using a small filter inside the Kinly app (Android shows it as a VPN). Only site names are checked, on the device and by Cloudflare's DNS; pages and messages don't pass through Kinly.</li>
+      <li>The optional Kinly browser replaces Chrome, with your own block page, redirects and shortcuts. No security certificate is needed.</li>
+    </ul>
     <h3 class="mt2">What Kinly can't do</h3>
-    <ul><li>Read messages, chats, calls, photos or browsing history, or show the screen remotely. (Location is only shared when a parent turns it on for that device.) Block individual websites (use the family DNS filter) or set per-app time limits.</li></ul>
+    <ul><li>Read messages, chats, calls, photos or browsing history, or show the screen remotely. (Location is only shared when a parent turns it on for that device.) Set per-app time limits.</li></ul>
     <p class="mt2"><a class="btn" href="#/">Back</a></p>
   </article>`;
 }
