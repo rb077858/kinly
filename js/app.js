@@ -860,7 +860,8 @@ function renderHelp() {
     <h3 class="mt2">Web filter</h3>
     <ul>
       <li>Blocks sites by category or by address in every app, using a small filter inside the Kinly app (Android shows it as a VPN). Only site names are checked, on the device and by Cloudflare's DNS; pages and messages don't pass through Kinly.</li>
-      <li>The optional Kinly browser replaces Chrome, with your own block page, redirects and shortcuts. No security certificate is needed.</li>
+      <li>Blocked sites show your own block page, also in Chrome. For that, Kinly installs a certificate made on the device itself, and uses it only for blocked and redirected sites. Allowed sites stay encrypted end to end.</li>
+      <li>Kinsurf, the optional Kinly browser, replaces Chrome and adds shortcuts and an "only approved sites" mode.</li>
     </ul>
     <h3 class="mt2">What Kinly can't do</h3>
     <ul><li>Read messages, chats, calls, photos or browsing history, or show the screen remotely. (Location is only shared when a parent turns it on for that device.) Set per-app time limits.</li></ul>
